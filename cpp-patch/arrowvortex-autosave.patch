@@ -1,0 +1,258 @@
+diff --git a/src/Editor/Editor.cpp b/src/Editor/Editor.cpp
+index 618c84e..ede7777 100644
+--- a/src/Editor/Editor.cpp
++++ b/src/Editor/Editor.cpp
+@@ -36,6 +36,8 @@
+ #include <Managers/NoteMan.h>
+ #include <Managers/NoteskinMan.h>
+ 
++#include <Simfile/Parsing.h>
++
+ #include <Dialogs/SongProperties.h>
+ #include <Dialogs/ChartList.h>
+ #include <Dialogs/ChartProperties.h>
+@@ -54,6 +56,8 @@
+ #include <Dialogs/EditSegment.h>
+ 
+ #include <algorithm>
++#include <chrono>
++#include <cstring>
+ #include <cstdlib>
+ #include <format>
+ #include <fstream>
+@@ -199,6 +203,13 @@ struct EditorImpl : public Editor, public InputHandler {
+     BackgroundStyle myBackgroundStyle;
+     std::vector<SimFormat> myDefaultSaveFormat;
+ 
++    // Autosave: periodically writes a recovery copy of the open simfile to an
++    // "autosave" folder, without touching the real file or the undo state.
++    bool myAutosaveEnabled;
++    int myAutosaveInterval;  // Seconds after the first unsaved edit.
++    bool myAutosavePending;  // Edits were made since the last (auto)save.
++    double myAutosaveTimer;
++
+     // ================================================================================================
+     // EditorImpl :: constructor and destructor.
+ 
+@@ -223,6 +234,11 @@ struct EditorImpl : public Editor, public InputHandler {
+         myBackgroundStyle = BG_STYLE_STRETCH;
+         myDefaultSaveFormat = {SIM_SM};
+ 
++        myAutosaveEnabled = true;
++        myAutosaveInterval = 120;
++        myAutosavePending = false;
++        myAutosaveTimer = 0.0;
++
+         myFontPath = "assets/NotoSansJP-Medium.ttf";
+         myFontSize = 13;
+     }
+@@ -387,6 +403,10 @@ struct EditorImpl : public Editor, public InputHandler {
+             }
+             if (saveFormats.empty()) saveFormats.push_back(SIM_SM);
+             myDefaultSaveFormat = saveFormats;
++
++            general->get("autosave", &myAutosaveEnabled);
++            general->get("autosaveIntervalSeconds", &myAutosaveInterval);
++            myAutosaveInterval = std::clamp(myAutosaveInterval, 10, 3600);
+         }
+ 
+         XmrNode* view = settings.child("view");
+@@ -428,6 +448,10 @@ struct EditorImpl : public Editor, public InputHandler {
+         for (SimFormat f : myDefaultSaveFormat) formats.push_back(ToString(f));
+         general->addAttrib("defaultSaveFormat", formats.data(), formats.size());
+ 
++        general->addAttrib("autosave", myAutosaveEnabled);
++        general->addAttrib("autosaveIntervalSeconds",
++                           static_cast<long>(myAutosaveInterval));
++
+         XmrNode* view = settings.addChild("view");
+ 
+         view->addAttrib("backgroundStyle", ToString(myBackgroundStyle));
+@@ -546,6 +570,7 @@ struct EditorImpl : public Editor, public InputHandler {
+ 
+         // Close the simfile and reset the editor state.
+         gSimfile->close();
++        resetAutosave();
+         gMenubar->update(Menubar::OPEN_FILE);
+ 
+         gView->setCursorTime(0.0);
+@@ -566,6 +591,8 @@ struct EditorImpl : public Editor, public InputHandler {
+             if (gSimfile->load(path)) {
+                 addToRecentfiles(path);
+                 result = true;
++                resetAutosave();
++                warnIfNewerAutosave();
+             }
+             gView->setCursorTime(0.0);
+         }
+@@ -688,6 +715,7 @@ struct EditorImpl : public Editor, public InputHandler {
+             if (!gSimfile->save(dir, file, saveFmt)) {
+                 HudError("Could not save %s", file.c_str());
+             }
++            resetAutosave();
+ 
+             return true;
+         }
+@@ -709,6 +737,7 @@ struct EditorImpl : public Editor, public InputHandler {
+ 
+         // Signal to the edit history that the current state is the saved state.
+         gHistory->onFileSaved();
++        resetAutosave();
+ 
+         return true;
+     }
+@@ -972,7 +1001,145 @@ struct EditorImpl : public Editor, public InputHandler {
+     // ================================================================================================
+     // EditorImpl :: misc functions.
+ 
+-    void reportChanges(int changes) override { myChanges |= changes; }
++    void reportChanges(int changes) override {
++        myChanges |= changes;
++
++        // Only edits to the simfile's content arm the autosave timer.
++        const int contentChanges =
++            VCM_CHART_CHANGED | VCM_NOTES_CHANGED | VCM_TEMPO_CHANGED |
++            VCM_BACKGROUND_PATH_CHANGED | VCM_BANNER_PATH_CHANGED |
++            VCM_MUSIC_PATH_CHANGED | VCM_CHART_PROPERTIES_CHANGED |
++            VCM_SONG_PROPERTIES_CHANGED | VCM_CHART_LIST_CHANGED;
++        if (changes != VCM_ALL_CHANGES && (changes & contentChanges)) {
++            myAutosavePending = true;
++        }
++    }
++
++    // ================================================================================================
++    // EditorImpl :: autosave.
++
++    void resetAutosave() {
++        myAutosavePending = false;
++        myAutosaveTimer = 0.0;
++    }
++
++    // Autosaves are always written as .sm or .ssc (lossless for the editor).
++    static SimFormat autosaveFormat(SimFormat fmt) {
++        return fmt == SIM_SM ? SIM_SM : SIM_SSC;
++    }
++
++    // The folder an autosave goes to: "<song folder>/autosave", or
++    // "<settings>/autosave" for a simfile that was never saved.
++    static fs::path autosaveDir(const Simfile* sim) {
++        if (!sim->dir.empty()) {
++            return utf8ToPath(sim->dir) / "autosave";
++        }
++        return utf8ToPath(getSettingsDir()) / "autosave";
++    }
++
++    static std::string autosaveStem(const Simfile* sim) {
++        std::string stem;
++        if (!sim->file.empty()) {
++            stem = pathToUtf8(utf8ToPath(sim->file).stem());
++        }
++        if (stem.empty()) stem = sim->title;
++        if (stem.empty()) stem = "untitled";
++        for (char& c : stem) {
++            if (c != 0 && std::strchr("<>:\"/\\|?*", c)) c = '_';
++        }
++        return stem;
++    }
++
++    void tickAutosave() {
++        if (!myAutosaveEnabled || gSimfile->isClosed() || !myAutosavePending) {
++            myAutosaveTimer = 0.0;
++            return;
++        }
++        if (!gHistory->hasUnsavedChanges()) {
++            // Undone back to the saved state; nothing to recover.
++            resetAutosave();
++            return;
++        }
++
++        myAutosaveTimer += deltaTime.count();
++        if (myAutosaveTimer < myAutosaveInterval) return;
++
++        // Don't save in the middle of a drag or while typing in a text box.
++        if (GuiMain::isCapturingMouse() || GuiMain::isCapturingText()) return;
++
++        writeAutosave();
++        resetAutosave();
++    }
++
++    void writeAutosave() {
++        // The savers write to sim->dir / sim->file, so point them at the
++        // autosave folder for the duration of the save and restore afterwards.
++        // gSimfile->save() is not used, since it would change the simfile's
++        // path and mark the history as saved.
++        auto sim = const_cast<Simfile*>(gSimfile->get());
++        if (!sim) return;
++
++        SimFormat fmt = autosaveFormat(sim->format);
++        const char* ext = (fmt == SIM_SM) ? ".sm" : ".ssc";
++
++        fs::path folder = autosaveDir(sim);
++        std::error_code ec;
++        fs::create_directories(folder, ec);
++        if (ec) {
++            HudError("Autosave failed: could not create \"%s\".",
++                     pathToUtf8(folder).c_str());
++            myAutosaveEnabled = false;  // Don't repeat the error every interval.
++            return;
++        }
++
++        std::string stem = autosaveStem(sim);
++        std::string tempName = stem + ".writing" + ext;
++        fs::path finalPath = folder / utf8ToPath(stem + ext);
++        fs::path tempPath = folder / utf8ToPath(tempName);
++
++        std::string oldDir = sim->dir, oldFile = sim->file;
++        sim->dir = pathToUtf8(folder);
++        sim->file = tempName;
++        bool ok = SaveSimfile(*sim, fmt, false);
++        sim->dir = oldDir;
++        sim->file = oldFile;
++
++        // Write to a temp file first, so a crash mid-write never destroys the
++        // previous autosave.
++        if (ok) {
++            fs::rename(tempPath, finalPath, ec);
++            ok = !ec;
++        }
++        if (ok) {
++            HudNote("Autosaved to %s", pathToUtf8(finalPath).c_str());
++        } else {
++            HudError("Autosave failed: could not write \"%s\".",
++                     pathToUtf8(finalPath).c_str());
++        }
++    }
++
++    // After opening a file, point out an autosave that is newer than it.
++    void warnIfNewerAutosave() {
++        auto sim = gSimfile->get();
++        if (!sim || sim->dir.empty()) return;
++
++        fs::path real = utf8ToPath(sim->dir) / utf8ToPath(sim->file);
++        fs::path folder = autosaveDir(sim);
++        std::string stem = autosaveStem(sim);
++        std::error_code ec;
++        for (const char* ext : {".ssc", ".sm"}) {
++            fs::path backup = folder / utf8ToPath(stem + ext);
++            if (!fs::exists(backup, ec)) continue;
++            auto backupTime = fs::last_write_time(backup, ec);
++            if (ec) continue;
++            auto realTime = fs::last_write_time(real, ec);
++            if (ec || backupTime > realTime) {
++                HudWarning("An autosave newer than this file exists: %s",
++                           pathToUtf8(backup).c_str());
++                return;
++            }
++        }
++    }
+ 
+     void updateTitle() {
+         std::string title, subtitle;
+@@ -1052,6 +1219,7 @@ struct EditorImpl : public Editor, public InputHandler {
+         }
+ 
+         gTextOverlay->tick();
++        tickAutosave();
+         gHistory->handleInputs(events);
+         gMinimap->handleInputs(events);
+         gEditing->handleInputs(events);
