@@ -2,6 +2,8 @@
 
 Autosave for [ArrowVortex](https://github.com/uvcat7/ArrowVortex), the StepMania `.sm`/`.ssc` chart editor.
 
+> **Unofficial add-on.** This project is not part of ArrowVortex and is not affiliated with or endorsed by its author or maintainers. It doesn't include or redistribute ArrowVortex: you need your own copy. "ArrowVortex" and "StepMania" are used only to say what this works with.
+
 ArrowVortex has no autosave, so a crash can wipe out a whole charting session. This adds autosave without rebuilding ArrowVortex. A small PowerShell launcher starts your normal `ArrowVortex.exe` and presses **Ctrl+S** for you when the chart has had unsaved changes for a while.
 
 It works with the 2017-02-25 release and newer builds. It runs on Windows only.
@@ -83,6 +85,20 @@ git apply path\to\arrowvortex-autosave.patch
 
 Then build it as described in that repo's `BUILDING.md`. On Windows 11 with **Smart App Control** turned on, self-compiled programs are blocked: the build fails while it builds ffmpeg's helper tools, and the finished exe would be blocked too. That's why the launcher exists.
 
+## Credits
+
+ArrowVortex was created by Bram "Fietsemaker" van de Wetering and is maintained as open source by volunteer developers at [uvcat7/ArrowVortex](https://github.com/uvcat7/ArrowVortex). Its full credits are in that repository's `CREDITS` file. The C++ patch modifies their code: everything in it except the added autosave lines is theirs.
+
 ## License
 
-The launcher scripts are free to use and modify. ArrowVortex is GPL-3.0, so the C++ patch, being a change to ArrowVortex, falls under GPL-3.0 as well.
+Copyright (C) 2026 Watemelon Industries
+
+This repository is licensed under the **GNU General Public License v3.0 or later** (GPL-3.0-or-later), the same license as ArrowVortex. The full text is in [`LICENSE`](LICENSE).
+
+- **Launcher scripts** (`ArrowVortex-Autosave.ps1`, `Install-Shortcut.ps1`): original work in this repo, licensed GPL-3.0-or-later.
+- **C++ patch** (`cpp-patch/`): a modification of ArrowVortex, so it falls under ArrowVortex's GPL-3.0-or-later. The patch file starts with a notice saying what was changed, when, and from which upstream version.
+- **ArrowVortex itself** is not included here. Its source and license are at [uvcat7/ArrowVortex](https://github.com/uvcat7/ArrowVortex).
+
+If you share a build of ArrowVortex with the patch applied, the GPL requires you to make the complete source of that build available under the same license. That's easiest by sharing it as a fork of the upstream repo.
+
+This software comes with no warranty, as stated in the GPL. Keep your own backups of charts you care about.

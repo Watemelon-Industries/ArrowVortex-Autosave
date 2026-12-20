@@ -1,3 +1,29 @@
+ArrowVortex built-in autosave patch
+====================================
+
+This file modifies ArrowVortex (https://github.com/uvcat7/ArrowVortex),
+created by Bram "Fietsemaker" van de Wetering and maintained by the
+ArrowVortex volunteer developers (see that repository's CREDITS file).
+
+ArrowVortex is licensed under the GNU General Public License v3.0 or
+(at your option) any later version. This patch is a modified version of
+ArrowVortex and is distributed under the same license.
+
+Notice of modification (GPL-3.0 section 5a):
+  Modified file:  src/Editor/Editor.cpp
+  Upstream base:  uvcat7/ArrowVortex commit 5b63ff7
+  Changed by:     Watemelon Industries
+  Date:           2026-12-20
+  Change:         Added a periodic autosave that writes a recovery copy of
+                  the open simfile to an "autosave" folder, plus "autosave" /
+                  "autosaveIntervalSeconds" settings and a notice when a
+                  newer autosave exists on open.
+
+Status: not yet compiled or tested.
+
+Apply with:  git apply arrowvortex-autosave.patch
+(git ignores this header; the patch starts at the "diff --git" line below.)
+
 diff --git a/src/Editor/Editor.cpp b/src/Editor/Editor.cpp
 index 618c84e..ede7777 100644
 --- a/src/Editor/Editor.cpp

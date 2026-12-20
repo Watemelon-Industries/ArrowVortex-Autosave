@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Watemelon Industries
+# Unofficial add-on for ArrowVortex; not affiliated with its developers.
+#
 # ArrowVortex autosave launcher
 #
 # Starts ArrowVortex (or attaches to one that is already running) and presses
